@@ -162,6 +162,39 @@
               {{ slotProps.data.duration.toFixed(2) }}
             </template>
           </Column>
+          <Column field="receiverIdents" header="Receiver Idents" sortable>
+            <template #body="slotProps">
+              <div v-if="slotProps.data.receiverIdents.length <= 3">
+                <Tag
+                  v-for="receiver in slotProps.data.receiverIdents"
+                  :key="receiver"
+                  :value="receiver"
+                  class="mr-1"
+                />
+              </div>
+              <div v-else>
+                <Tag
+                  v-for="receiver in slotProps.data.receiverIdents.slice(0, 2)"
+                  :key="receiver"
+                  :value="receiver"
+                  class="mr-1"
+                />
+                <Tag
+                  :value="`+${slotProps.data.receiverIdents.length - 2} weitere`"
+                  severity="info"
+                />
+              </div>
+            </template>
+          </Column>
+          <Column field="rssiMax" header="RSSI Max" sortable>
+            <template #body="slotProps"> {{ slotProps.data.rssiMax.toFixed(1) }} dBm </template>
+          </Column>
+          <Column field="rssiMin" header="RSSI Min" sortable>
+            <template #body="slotProps"> {{ slotProps.data.rssiMin.toFixed(1) }} dBm </template>
+          </Column>
+          <Column field="rssiAvg" header="RSSI Ø" sortable>
+            <template #body="slotProps"> {{ slotProps.data.rssiAvg.toFixed(1) }} dBm </template>
+          </Column>
         </DataTable>
       </div>
 
@@ -172,7 +205,7 @@
           <Button
             icon="pi pi-refresh"
             label="Karte neu laden"
-            @click="updateMap"
+            @click="forceReloadMap"
             :loading="isMapUpdating"
           />
           <span class="ml-3"> {{ visiblePoints.toLocaleString() }} Punkte auf der Karte </span>
@@ -193,6 +226,7 @@ import Message from 'primevue/message'
 import Button from 'primevue/button'
 import InputNumber from 'primevue/inputnumber'
 import Calendar from 'primevue/calendar'
+import Tag from 'primevue/tag'
 import type { FileUploadSelectEvent } from 'primevue/fileupload'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -214,6 +248,10 @@ interface IdentStat {
   latestTimestamp: string
   maxDistance: number
   duration: number
+  receiverIdents: string[]
+  rssiMax: number
+  rssiMin: number
+  rssiAvg: number
 }
 
 // Reactive data
@@ -553,6 +591,26 @@ const calculateIdentStats = async (data: CSVRecord[]): Promise<IdentStat[]> => {
             duration = 0
           }
 
+          // Calculate RSSI statistics
+          const rssiValues = records
+            .map((record) => record.ble_beacon_rssi)
+            .filter((rssi) => !isNaN(rssi) && rssi !== 0)
+
+          let rssiMax = 0
+          let rssiMin = 0
+          let rssiAvg = 0
+
+          if (rssiValues.length > 0) {
+            rssiMax = Math.max(...rssiValues)
+            rssiMin = Math.min(...rssiValues)
+            rssiAvg = rssiValues.reduce((sum, val) => sum + val, 0) / rssiValues.length
+          }
+
+          // Collect unique receiver idents
+          const receiverIdents = [
+            ...new Set(records.map((record) => record.ble_receiver_ident).filter(Boolean)),
+          ]
+
           stats.push({
             ident,
             recordCount: records.length,
@@ -560,6 +618,10 @@ const calculateIdentStats = async (data: CSVRecord[]): Promise<IdentStat[]> => {
             latestTimestamp: records[records.length - 1].timestamp,
             maxDistance,
             duration,
+            receiverIdents,
+            rssiMax,
+            rssiMin,
+            rssiAvg,
           })
 
           processedIdents++
@@ -765,100 +827,219 @@ const limitSelectedIdents = () => {
   }
 }
 
+// Force reload map (for button)
+const forceReloadMap = async () => {
+  console.log('Force reloading map...')
+  isMapUpdating.value = true
+
+  try {
+    // Wait a bit to show loading state
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    // Reinitialize map completely
+    initMap()
+
+    // Wait for map to be ready
+    await nextTick()
+
+    // Update map content
+    await updateMap()
+
+    console.log('Map force reload completed')
+  } catch (error) {
+    console.error('Error force reloading map:', error)
+  } finally {
+    isMapUpdating.value = false
+  }
+}
+
 // Initialize map
 const initMap = () => {
-  if (!map) {
+  try {
+    // Check if map container exists
+    const mapContainer = document.getElementById('map')
+    if (!mapContainer) {
+      console.error('Map container not found')
+      return
+    }
+
+    // Destroy existing map if it exists
+    if (map) {
+      map.remove()
+      map = null
+    }
+
+    // Create new map
     map = L.map('map').setView([51.505, -0.09], 13)
+
+    // Add tile layer
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '© OpenStreetMap contributors',
     }).addTo(map)
 
+    // Initialize layer groups
+    markers.clearLayers()
+    polylines.clearLayers()
+
+    // Add layer groups to map
     markers.addTo(map)
     polylines.addTo(map)
+
+    console.log('Map initialized successfully')
+  } catch (error) {
+    console.error('Error initializing map:', error)
   }
 }
 
 // Optimized map update
 const updateMap = async () => {
-  if (!map) return
+  // Initialize map if it doesn't exist
+  if (!map) {
+    initMap()
+  }
+
+  if (!map) {
+    console.error('Map could not be initialized')
+    return
+  }
 
   isMapUpdating.value = true
-  markers.clearLayers()
-  polylines.clearLayers()
-  visiblePoints.value = 0
 
-  const colors = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#f97316']
-  const filteredData = getFilteredData()
+  try {
+    // Clear existing layers
+    markers.clearLayers()
+    polylines.clearLayers()
+    visiblePoints.value = 0
 
-  await nextTick()
+    const colors = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#f97316']
+    const filteredData = getFilteredData()
 
-  // Process idents in batches for better performance
-  for (let i = 0; i < selectedIdents.value.length; i++) {
-    const stat = selectedIdents.value[i]
-    const color = colors[i % colors.length]
+    // Wait for DOM updates
+    await nextTick()
 
-    let identRecords = filteredData
-      .filter((record) => record.ident === stat.ident)
-      .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
-
-    // Sample data points for performance
-    identRecords = sampleDataPoints(identRecords)
-    visiblePoints.value += identRecords.length
-
-    const latlngs: L.LatLng[] = []
-
-    identRecords.forEach((record, i) => {
-      const latlng = L.latLng(record.position_latitude, record.position_longitude)
-      latlngs.push(latlng)
-
-      // Add marker
-      const marker = L.circleMarker(latlng, {
-        color: color,
-        fillColor: color,
-        fillOpacity: 0.7,
-        radius: 4, // Smaller radius for better performance
-      })
-
-      marker.bindPopup(`
-        <b>Ident:</b> ${record.ident}<br>
-        <b>Timestamp:</b> ${record.timestamp}<br>
-        <b>Position:</b> ${record.position_latitude.toFixed(6)}, ${record.position_longitude.toFixed(6)}<br>
-        <b>Sequence:</b> ${i + 1}/${identRecords.length}
-      `)
-
-      markers.addLayer(marker)
-    })
-
-    // Add polyline connecting points
-    if (latlngs.length > 1) {
-      const polyline = L.polyline(latlngs, {
-        color: color,
-        weight: 2, // Thinner lines for better performance
-        opacity: 0.8,
-      })
-      polylines.addLayer(polyline)
+    // Check if we have selected idents
+    if (selectedIdents.value.length === 0) {
+      console.log('No idents selected for map display')
+      isMapUpdating.value = false
+      return
     }
-  }
 
-  // Fit map to show all markers
-  if (markers.getLayers().length > 0) {
-    const group = L.featureGroup(markers.getLayers() as L.Layer[])
-    map.fitBounds(group.getBounds().pad(0.1))
-  }
+    console.log('Updating map with', selectedIdents.value.length, 'selected idents')
 
-  isMapUpdating.value = false
+    // Process idents in batches for better performance
+    for (let i = 0; i < selectedIdents.value.length; i++) {
+      const stat = selectedIdents.value[i]
+      const color = colors[i % colors.length]
+
+      let identRecords = filteredData
+        .filter((record) => record.ident === stat.ident)
+        .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+
+      if (identRecords.length === 0) {
+        console.warn(`No records found for ident: ${stat.ident}`)
+        continue
+      }
+
+      // Sample data points for performance
+      identRecords = sampleDataPoints(identRecords)
+      visiblePoints.value += identRecords.length
+
+      const latlngs: L.LatLng[] = []
+
+      identRecords.forEach((record, recordIndex) => {
+        const latlng = L.latLng(record.position_latitude, record.position_longitude)
+        latlngs.push(latlng)
+
+        // Add marker
+        const marker = L.circleMarker(latlng, {
+          color: color,
+          fillColor: color,
+          fillOpacity: 0.7,
+          radius: 4,
+        })
+
+        // Enhanced popup with more information
+        marker.bindPopup(`
+          <div style="min-width: 200px;">
+            <b>Ident:</b> ${record.ident}<br>
+            <b>Timestamp:</b> ${record.timestamp}<br>
+            <b>Position:</b> ${record.position_latitude.toFixed(6)}, ${record.position_longitude.toFixed(6)}<br>
+            <b>Sequence:</b> ${recordIndex + 1}/${identRecords.length}<br>
+            ${record.ble_beacon_rssi !== 0 ? `<b>RSSI:</b> ${record.ble_beacon_rssi.toFixed(1)} dBm<br>` : ''}
+            ${record.ble_receiver_ident ? `<b>Receiver:</b> ${record.ble_receiver_ident}<br>` : ''}
+          </div>
+        `)
+
+        markers.addLayer(marker)
+      })
+
+      // Add polyline connecting points
+      if (latlngs.length > 1) {
+        const polyline = L.polyline(latlngs, {
+          color: color,
+          weight: 2,
+          opacity: 0.8,
+        })
+        polylines.addLayer(polyline)
+      }
+    }
+
+    // Fit map to show all markers only if we have markers
+    const allMarkers = markers.getLayers()
+    if (allMarkers.length > 0) {
+      const group = L.featureGroup(allMarkers as L.Layer[])
+      try {
+        map.fitBounds(group.getBounds().pad(0.1))
+      } catch (boundsError) {
+        console.warn('Could not fit bounds, using default view', boundsError)
+        map.setView([51.505, -0.09], 13)
+      }
+    } else {
+      console.warn('No markers to display on map')
+    }
+
+    console.log('Map updated successfully with', visiblePoints.value, 'visible points')
+  } catch (error) {
+    console.error('Error updating map:', error)
+  } finally {
+    isMapUpdating.value = false
+  }
 }
 
 // Watch for selected idents changes
 watch(
   selectedIdents,
-  async () => {
-    if (selectedIdents.value.length > 0) {
+  async (newSelection, oldSelection) => {
+    console.log('Selected idents changed:', {
+      newCount: newSelection.length,
+      oldCount: oldSelection?.length || 0,
+      idents: newSelection.map((s) => s.ident),
+    })
+
+    if (newSelection.length > 0) {
       await nextTick()
+
+      // Check if map container exists in DOM
+      const mapContainer = document.getElementById('map')
+      if (!mapContainer) {
+        console.warn('Map container not found in DOM, waiting...')
+        // Wait a bit more for DOM to be ready
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+
       if (!map) {
+        console.log('Initializing map for first time...')
         initMap()
       }
-      updateMap()
+
+      await updateMap()
+    } else {
+      console.log('No idents selected, clearing map')
+      if (map) {
+        markers.clearLayers()
+        polylines.clearLayers()
+        visiblePoints.value = 0
+      }
     }
   },
   { deep: true },
