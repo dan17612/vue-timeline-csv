@@ -212,6 +212,136 @@
         </div>
         <div id="map" style="height: 500px; width: 100%"></div>
       </div>
+
+      <!-- Calendar Analysis Section -->
+      <div class="card" v-if="selectedIdents.length > 0">
+        <h2>Kalender-Analyse - Ausgewählte Idents</h2>
+
+        <!-- Analysis Controls -->
+        <div class="grid mb-4">
+          <div class="col-12 md:col-6">
+            <label for="analysisView">Analyse-Ansicht:</label>
+            <Dropdown
+              id="analysisView"
+              v-model="calendarAnalysisView"
+              :options="analysisViewOptions"
+              optionLabel="label"
+              optionValue="value"
+              placeholder="Ansicht wählen"
+              class="w-full"
+            />
+          </div>
+          <div class="col-12 md:col-6">
+            <label for="analysisYear">Jahr für Analyse:</label>
+            <Dropdown
+              id="analysisYear"
+              v-model="selectedAnalysisYear"
+              :options="availableYears"
+              placeholder="Jahr wählen"
+              class="w-full"
+            />
+          </div>
+        </div>
+
+        <!-- Summary Statistics -->
+        <div class="grid mb-4">
+          <div class="col-12 md:col-3" v-for="stat in calendarSummaryStats" :key="stat.label">
+            <div class="stat-card p-3 border-round">
+              <div class="text-xl font-bold text-primary">{{ stat.value }}</div>
+              <div class="text-sm text-600">{{ stat.label }}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Calendar Heatmap -->
+        <div class="calendar-heatmap mb-4" v-if="calendarAnalysisView === 'daily'">
+          <h3>Aktivitäts-Heatmap {{ selectedAnalysisYear }}</h3>
+          <div class="heatmap-container">
+            <div class="heatmap-grid">
+              <div
+                v-for="(day, index) in calendarHeatmapData"
+                :key="day.date"
+                :class="['heatmap-day', `activity-${day.level}`]"
+                :title="`${day.date}: ${day.count} Meldungen`"
+                :style="{
+                  'grid-column': Math.floor(index / 7) + 1,
+                  'grid-row': (index % 7) + 1,
+                }"
+              ></div>
+            </div>
+          </div>
+          <div class="heatmap-legend mt-3">
+            <span class="text-sm text-600">Weniger</span>
+            <div class="legend-colors mx-2">
+              <div class="legend-color activity-0"></div>
+              <div class="legend-color activity-1"></div>
+              <div class="legend-color activity-2"></div>
+              <div class="legend-color activity-3"></div>
+              <div class="legend-color activity-4"></div>
+            </div>
+            <span class="text-sm text-600">Mehr</span>
+          </div>
+        </div>
+
+        <!-- Detailed Table -->
+        <div>
+          <h3>Detaillierte Übersicht</h3>
+          <DataTable
+            :value="calendarTableData"
+            :paginator="true"
+            :rows="20"
+            :rowsPerPageOptions="[20, 50, 100]"
+            sortField="count"
+            :sortOrder="-1"
+          >
+            <Column field="period" header="Zeitraum" sortable></Column>
+            <Column field="count" header="Anzahl Meldungen" sortable>
+              <template #body="slotProps">
+                {{ slotProps.data.count.toLocaleString() }}
+              </template>
+            </Column>
+            <Column field="uniqueIdents" header="Einzigartige Idents" sortable>
+              <template #body="slotProps">
+                {{ slotProps.data.uniqueIdents.toLocaleString() }}
+              </template>
+            </Column>
+            <Column
+              field="activeDays"
+              header="Aktive Tage"
+              sortable
+              v-if="calendarAnalysisView !== 'daily'"
+            >
+              <template #body="slotProps">
+                {{ slotProps.data.activeDays || '-' }}
+              </template>
+            </Column>
+            <Column field="identsList" header="Top Idents">
+              <template #body="slotProps">
+                <div v-if="slotProps.data.identsList.length <= 3">
+                  <Tag
+                    v-for="ident in slotProps.data.identsList"
+                    :key="ident"
+                    :value="ident"
+                    class="mr-1"
+                  />
+                </div>
+                <div v-else>
+                  <Tag
+                    v-for="ident in slotProps.data.identsList.slice(0, 2)"
+                    :key="ident"
+                    :value="ident"
+                    class="mr-1"
+                  />
+                  <Tag
+                    :value="`+${slotProps.data.identsList.length - 2} weitere`"
+                    severity="info"
+                  />
+                </div>
+              </template>
+            </Column>
+          </DataTable>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -227,6 +357,7 @@ import Button from 'primevue/button'
 import InputNumber from 'primevue/inputnumber'
 import Calendar from 'primevue/calendar'
 import Tag from 'primevue/tag'
+import Dropdown from 'primevue/dropdown'
 import type { FileUploadSelectEvent } from 'primevue/fileupload'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -254,6 +385,20 @@ interface IdentStat {
   rssiAvg: number
 }
 
+interface CalendarAnalysisData {
+  period: string
+  count: number
+  uniqueIdents: number
+  activeDays?: number
+  identsList: string[]
+}
+
+interface HeatmapDay {
+  date: string
+  count: number
+  level: number
+}
+
 // Reactive data
 const csvData = ref<CSVRecord[]>([])
 const identStats = ref<IdentStat[]>([])
@@ -274,6 +419,31 @@ const maxAvailableDate = ref<Date | undefined>(undefined)
 const maxPointsPerIdent = ref(1000)
 const samplingInterval = ref(30) // seconds
 const maxIdentsOnMap = ref(10)
+
+// Calendar Analysis variables
+const calendarAnalysisView = ref('daily')
+const selectedAnalysisYear = ref<number>(new Date().getFullYear())
+
+const analysisViewOptions = ref([
+  { label: 'Täglich', value: 'daily' },
+  { label: 'Monatlich', value: 'monthly' },
+  { label: 'Jährlich', value: 'yearly' },
+])
+
+const monthNames = ref([
+  'Jan',
+  'Feb',
+  'Mär',
+  'Apr',
+  'Mai',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Dez',
+])
 
 let map: L.Map | null = null
 const markers: L.LayerGroup = L.layerGroup()
@@ -302,6 +472,169 @@ const filteredData = computed(() => {
 
     return true
   })
+})
+
+// Calendar Analysis Computed Properties
+const availableYears = computed(() => {
+  if (csvData.value.length === 0) return []
+
+  const years = new Set<number>()
+  csvData.value.forEach((record) => {
+    const date = new Date(record.timestamp)
+    if (!isNaN(date.getTime())) {
+      years.add(date.getFullYear())
+    }
+  })
+
+  return Array.from(years).sort((a, b) => b - a)
+})
+
+const calendarAnalysisData = computed(() => {
+  if (selectedIdents.value.length === 0) return []
+
+  const filteredRecords = getFilteredData().filter((record) =>
+    selectedIdents.value.some((ident) => ident.ident === record.ident),
+  )
+
+  if (filteredRecords.length === 0) return []
+
+  const groupedData = new Map<string, CSVRecord[]>()
+
+  filteredRecords.forEach((record) => {
+    const date = new Date(record.timestamp)
+    if (isNaN(date.getTime())) return
+
+    let key = ''
+    if (calendarAnalysisView.value === 'daily') {
+      key = date.toISOString().split('T')[0] // YYYY-MM-DD
+    } else if (calendarAnalysisView.value === 'monthly') {
+      key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` // YYYY-MM
+    } else if (calendarAnalysisView.value === 'yearly') {
+      key = String(date.getFullYear()) // YYYY
+    }
+
+    if (!groupedData.has(key)) {
+      groupedData.set(key, [])
+    }
+    groupedData.get(key)!.push(record)
+  })
+
+  return Array.from(groupedData.entries())
+    .map(([period, records]) => {
+      const uniqueIdents = new Set(records.map((r) => r.ident))
+      const identCounts = new Map<string, number>()
+
+      records.forEach((record) => {
+        identCounts.set(record.ident, (identCounts.get(record.ident) || 0) + 1)
+      })
+
+      const sortedIdents = Array.from(identCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([ident]) => ident)
+
+      // Calculate active days for monthly/yearly view
+      let activeDays = undefined
+      if (calendarAnalysisView.value !== 'daily') {
+        const dailyGroups = new Set<string>()
+        records.forEach((record) => {
+          const date = new Date(record.timestamp)
+          if (!isNaN(date.getTime())) {
+            dailyGroups.add(date.toISOString().split('T')[0])
+          }
+        })
+        activeDays = dailyGroups.size
+      }
+
+      return {
+        period,
+        count: records.length,
+        uniqueIdents: uniqueIdents.size,
+        activeDays,
+        identsList: sortedIdents,
+      }
+    })
+    .sort((a, b) => b.period.localeCompare(a.period))
+})
+
+const calendarTableData = computed(() => calendarAnalysisData.value)
+
+const calendarSummaryStats = computed(() => {
+  const data = calendarAnalysisData.value
+  if (data.length === 0) return []
+
+  const totalMessages = data.reduce((sum, item) => sum + item.count, 0)
+  const totalIdents = new Set(data.flatMap((item) => item.identsList)).size
+  const totalPeriods = data.length
+
+  let avgPerPeriod = 0
+  if (totalPeriods > 0) {
+    avgPerPeriod = totalMessages / totalPeriods
+  }
+
+  return [
+    { label: 'Gesamt Meldungen', value: totalMessages.toLocaleString() },
+    { label: 'Einzigartige Idents', value: totalIdents.toLocaleString() },
+    {
+      label: `Anzahl ${calendarAnalysisView.value === 'daily' ? 'Tage' : calendarAnalysisView.value === 'monthly' ? 'Monate' : 'Jahre'}`,
+      value: totalPeriods.toLocaleString(),
+    },
+    { label: 'Ø pro Zeitraum', value: Math.round(avgPerPeriod).toLocaleString() },
+  ]
+})
+
+const calendarHeatmapData = computed(() => {
+  if (calendarAnalysisView.value !== 'daily' || !selectedAnalysisYear.value) return []
+
+  const year = selectedAnalysisYear.value
+  const startDate = new Date(year, 0, 1)
+  const endDate = new Date(year, 11, 31)
+
+  // Create a map of all records for the selected year
+  const dailyData = new Map<string, number>()
+
+  const filteredRecords = getFilteredData().filter((record) =>
+    selectedIdents.value.some((ident) => ident.ident === record.ident),
+  )
+
+  // Count records per day
+  filteredRecords.forEach((record) => {
+    const date = new Date(record.timestamp)
+    if (!isNaN(date.getTime()) && date.getFullYear() === year) {
+      const dateKey = date.toISOString().split('T')[0]
+      dailyData.set(dateKey, (dailyData.get(dateKey) || 0) + 1)
+    }
+  })
+
+  // Generate all days of the year
+  const heatmapData: HeatmapDay[] = []
+  const maxCount = Math.max(...Array.from(dailyData.values()), 1)
+
+  // Start from the first day of the year
+  let currentDate = new Date(startDate)
+
+  while (currentDate <= endDate) {
+    const dateKey = currentDate.toISOString().split('T')[0]
+    const count = dailyData.get(dateKey) || 0
+    const level = count === 0 ? 0 : Math.min(4, Math.ceil((count / maxCount) * 4))
+
+    heatmapData.push({
+      date: dateKey,
+      count,
+      level,
+    })
+
+    // Move to next day
+    currentDate.setDate(currentDate.getDate() + 1)
+  }
+
+  return heatmapData
+})
+
+// Watch for changes in available years to set default
+watch(availableYears, (newYears) => {
+  if (newYears.length > 0 && !selectedAnalysisYear.value) {
+    selectedAnalysisYear.value = newYears[0]
+  }
 })
 
 // Watch for changes in filtered data and recalculate statistics
@@ -1079,5 +1412,100 @@ onMounted(() => {
   gap: 0.5rem;
   color: #6b7280;
   font-size: 0.875rem;
+}
+
+/* Calendar Analysis Styles */
+.stat-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  text-align: center;
+  transition: transform 0.2s ease;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+}
+
+/* Calendar Heatmap Styles */
+.calendar-heatmap {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.heatmap-container {
+  overflow-x: auto;
+  padding: 10px;
+}
+
+.heatmap-grid {
+  display: grid;
+  grid-template-columns: repeat(53, 12px);
+  grid-template-rows: repeat(7, 12px);
+  gap: 2px;
+  width: fit-content;
+  margin: 0 auto;
+}
+
+.heatmap-day {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.heatmap-day:hover {
+  transform: scale(1.2);
+}
+
+/* Activity levels */
+.activity-0 {
+  background-color: #ebedf0;
+}
+
+.activity-1 {
+  background-color: #9be9a8;
+}
+
+.activity-2 {
+  background-color: #40c463;
+}
+
+.activity-3 {
+  background-color: #30a14e;
+}
+
+.activity-4 {
+  background-color: #216e39;
+}
+
+/* Heatmap Legend */
+.heatmap-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.legend-colors {
+  display: flex;
+  gap: 2px;
+}
+
+.legend-color {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+@media (max-width: 768px) {
+  .heatmap-grid {
+    grid-template-columns: repeat(53, 10px);
+    grid-template-rows: repeat(7, 10px);
+  }
+
+  .heatmap-day {
+    width: 10px;
+    height: 10px;
+  }
 }
 </style>
