@@ -7,6 +7,8 @@ An interactive geospatial timeline analyzer built with Vue 3. Upload CSV files w
 ![Vite](https://img.shields.io/badge/Vite-7.0-646cff?logo=vite)
 ![PrimeVue](https://img.shields.io/badge/PrimeVue-4.3-41b883)
 
+![Screenshot](screenshot.png)
+
 ## Features
 
 - **CSV Import** with flexible column matching and batch processing (handles 250k+ records)
